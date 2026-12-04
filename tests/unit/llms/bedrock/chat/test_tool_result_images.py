@@ -1,5 +1,7 @@
 from typing import Final
 
+import pytest
+
 from litellm.litellm_core_utils.prompt_templates.common_utils import TOOL_RESULT_IMAGE_PLACEHOLDER
 from litellm.llms.bedrock.chat.tool_result_images import place_tool_result_images
 from litellm.types.llms.bedrock import (
@@ -75,7 +77,14 @@ def test_place_tool_result_images_keeps_text_when_image_is_a_separate_part():
     assert "status" not in tool_result
 
 
-def test_place_tool_result_images_preserves_tool_result_status_on_gpt():
+@pytest.mark.parametrize(
+    "model",
+    [
+        "bedrock/global.openai.gpt-6.1-sol",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.1-sol",
+    ],
+)
+def test_place_tool_result_images_preserves_tool_result_status_on_gpt(model: str):
     message: Final = MessageBlock(
         role="user",
         content=[
@@ -88,7 +97,7 @@ def test_place_tool_result_images_preserves_tool_result_status_on_gpt():
             ),
         ],
     )
-    placed: Final = place_tool_result_images([message], "bedrock/global.openai.gpt-6.1-sol")
+    placed: Final = place_tool_result_images([message], model)
     tool_result: Final = placed[0]["content"][0]["toolResult"]
     assert isinstance(tool_result, dict)
     assert tool_result["status"] == "error"

@@ -1343,10 +1343,14 @@ def bedrock_converse_supports_tool_result_images(model: str) -> bool:
     ``supports_bedrock_converse_tool_result_images`` to false when Bedrock
     rejects that image and it has to sit beside the tool result instead.
     """
-    entries: Final = tuple(entry for entry in _bedrock_price_map_entries(model) if entry is not None)
-    if not entries:
-        return True
-    return all(entry.get("supports_bedrock_converse_tool_result_images") is not False for entry in entries)
+    entries = _bedrock_price_map_entries(model)
+    if ":inference-profile/" in model:
+        profile_id = extract_model_name_from_bedrock_arn(model)
+        entries += _bedrock_price_map_entries(profile_id)
+    return all(
+        entry is None or entry.get("supports_bedrock_converse_tool_result_images") is not False
+        for entry in entries
+    )
 
 
 def bedrock_model_is_openai_gpt(model: str) -> bool:
