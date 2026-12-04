@@ -1339,18 +1339,23 @@ def bedrock_runtime_chat_completions_enforces_response_format(model: str) -> boo
 def bedrock_converse_supports_tool_result_images(model: str) -> bool:
     """Whether Converse accepts an image nested in ``toolResult.content``.
 
-    Missing means yes, which is what Claude accepts. A price-map row sets
-    ``supports_bedrock_converse_tool_result_images`` to false when Bedrock
-    rejects that image and it has to sit beside the tool result instead.
+    Explicit price-map flags take precedence. OpenAI GPT routes also need
+    sibling images when their model is newer than the bundled catalog.
     """
     entries = _bedrock_price_map_entries(model)
     if ":inference-profile/" in model:
         profile_id = extract_model_name_from_bedrock_arn(model)
         entries += _bedrock_price_map_entries(profile_id)
-    return all(
-        entry is None or entry.get("supports_bedrock_converse_tool_result_images") is not False
+    flags: Final = tuple(
+        entry.get("supports_bedrock_converse_tool_result_images")
         for entry in entries
+        if entry is not None
     )
+    if False in flags:
+        return False
+    if True in flags:
+        return True
+    return not bedrock_model_is_openai_gpt(model)
 
 
 def bedrock_model_is_openai_gpt(model: str) -> bool:

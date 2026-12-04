@@ -82,6 +82,7 @@ def test_place_tool_result_images_keeps_text_when_image_is_a_separate_part():
     [
         "bedrock/global.openai.gpt-6.1-sol",
         "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.1-sol",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.openai.gpt-6.2-sol",
     ],
 )
 def test_place_tool_result_images_preserves_tool_result_status_on_gpt(model: str):
