@@ -60,6 +60,7 @@ def _succeeded_task_payload() -> dict:
 
 def _content_transport(sent: list[str]) -> httpx.MockTransport:
     def respond(request: httpx.Request) -> httpx.Response:
+        assert "x-dashscope-async" not in request.headers
         sent.append(str(request.url))
         if str(request.url) == OSS_URL:
             return httpx.Response(200, content=VIDEO_BYTES)
@@ -1010,8 +1011,9 @@ class TestDashScopeVideoContentDownload:
     settings are silently dropped for the download."""
 
     @pytest.mark.asyncio
-    async def test_async_download_reuses_the_client_that_served_the_task_lookup(self):
-        encoded = encode_video_id_with_provider(TASK_ID, "dashscope", "wan3.0-video")
+    @pytest.mark.parametrize("provider", ["dashscope", "qwencloud", "qwen_ai_platform"])
+    async def test_async_download_reuses_the_client_that_served_the_task_lookup(self, provider: str):
+        encoded = encode_video_id_with_provider(TASK_ID, provider, "wan3.0-video")
         sent: Final[list[str]] = []
 
         async with httpx.AsyncClient(transport=_content_transport(sent)) as http_client:
@@ -1043,13 +1045,15 @@ class TestDashScopeVideoContentDownload:
         assert raised.value.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_polling_an_expired_task_says_why_it_is_gone(self):
+    @pytest.mark.parametrize("provider", ["dashscope", "qwencloud", "qwen_ai_platform"])
+    async def test_polling_an_expired_task_says_why_it_is_gone(self, provider: str):
         """Regression: the caller got DashScope's bare UNKNOWN body, with nothing saying
         task ids expire after 24 hours or only exist in the region that created them, and
         a 404 put the deployment in cooldown for every other caller."""
-        encoded = encode_video_id_with_provider(TASK_ID, "dashscope", "wan3.0-video")
+        encoded = encode_video_id_with_provider(TASK_ID, provider, "wan3.0-video")
 
         def respond(request: httpx.Request) -> httpx.Response:
+            assert "x-dashscope-async" not in request.headers
             return httpx.Response(200, json={"output": {"task_id": TASK_ID, "task_status": "UNKNOWN"}})
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
@@ -1061,8 +1065,9 @@ class TestDashScopeVideoContentDownload:
 
         assert raised.value.status_code == 400
 
-    def test_sync_download_reuses_the_client_that_served_the_task_lookup(self):
-        encoded = encode_video_id_with_provider(TASK_ID, "dashscope", "wan3.0-video")
+    @pytest.mark.parametrize("provider", ["dashscope", "qwencloud", "qwen_ai_platform"])
+    def test_sync_download_reuses_the_client_that_served_the_task_lookup(self, provider: str):
+        encoded = encode_video_id_with_provider(TASK_ID, provider, "wan3.0-video")
         sent: Final[list[str]] = []
 
         with httpx.Client(transport=_content_transport(sent)) as http_client:
@@ -1075,14 +1080,11 @@ class TestDashScopeVideoContentDownload:
 
 
 class TestDashScopeVideoEnvironment:
-    def test_async_header_is_always_sent(self):
-        """DashScope rejects video-synthesis calls without X-DashScope-Async,
-        with 'current user api does not support synchronous calls'."""
+    def test_explicit_api_key_is_used_for_authorization(self):
         headers = DashScopeVideoConfig().validate_environment(
             headers={}, model="wan3.0-video", api_key="sk-test", litellm_params=GenericLiteLLMParams()
         )
 
-        assert headers["X-DashScope-Async"] == "enable"
         assert headers["Authorization"] == "Bearer sk-test"
 
     def test_api_key_from_litellm_params(self):
@@ -1382,9 +1384,10 @@ class TestDashScopeVideoEndToEndRequest:
         assert media[0]["url"].startswith("data:image/png;base64,")
 
     @pytest.mark.asyncio
-    async def test_auth_and_async_headers_reach_the_wire(self):
+    @pytest.mark.parametrize("provider", ["dashscope", "qwencloud", "qwen_ai_platform"])
+    async def test_auth_and_async_headers_reach_the_wire(self, provider: str):
         """DashScope rejects the call outright without X-DashScope-Async."""
-        captured = await self._wire_request(model="dashscope/wan3.0-video", prompt="p")
+        captured = await self._wire_request(model=f"{provider}/wan3.0-video", prompt="p")
 
         headers = {k.lower(): v for k, v in captured["headers"].items()}
         assert headers["x-dashscope-async"] == "enable"
