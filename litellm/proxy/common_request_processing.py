@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import math
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -862,6 +863,28 @@ def proxy_exception_from_http_exception(exc: StarletteHTTPException, headers: di
     )
 
 
+def _bedrock_payload_limit_message(exc: BaseException, message: str) -> str | None:
+    if isinstance(exc, litellm.BadRequestError) and exc.status_code == 413 and exc.llm_provider == "bedrock":
+        first_line = message.partition("\n")[0]
+        match = re.fullmatch(
+            r"litellm\.BadRequestError: BedrockException - Maximum request body size ([0-9]{1,20})"
+            r" exceeded, actual body size ([0-9]{1,20})",
+            first_line,
+        )
+        if match:
+            limit, actual = map(int, match.groups())
+            if actual > limit:
+                return (
+                    f"{first_line}\n发往 Bedrock 的请求体超过了本次上限（{limit:,} 字节），"
+                    f"超出 {actual - limit:,} 字节。请缩短会话历史或减小附件后重试。"
+                )
+    return None
+
+
+def _public_provider_error_message(exc: BaseException, message: str) -> str:
+    return _bedrock_payload_limit_message(exc, message) or redact_internal_details_from_client_message(message)
+
+
 def proxy_exception_from_route_error(exc: Exception) -> ProxyException:
     if isinstance(exc, ProxyException):
         return exc
@@ -872,8 +895,8 @@ def proxy_exception_from_route_error(exc: Exception) -> ProxyException:
     carried_code: Final = attribute_of(exc, "code")
     provider_fields: Final = attribute_of(exc, "provider_specific_fields")
     return ProxyException(
-        message=redact_internal_details_from_client_message(
-            strip_bug_report_notice(message) if isinstance(message, str) else str(exc)
+        message=_public_provider_error_message(
+            exc, strip_bug_report_notice(message) if isinstance(message, str) else str(exc)
         ),
         type=openai_error_type(exc, error_status),
         param=openai_error_param(exc),
@@ -4154,7 +4177,7 @@ class ProxyBaseLLMRequestProcessing:
                 message: Final = (
                     serialize_http_exception_detail(failure.detail)[0]
                     if isinstance(failure, HTTPException)
-                    else redact_internal_details_from_client_message(getattr(failure, "message", str(failure)))
+                    else _public_provider_error_message(failure, getattr(failure, "message", str(failure)))
                 )
                 error_item: Final = LlmPassthroughRouteHandler.event_stream_error_item(
                     provider, message, error_status_code(failure, status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -4760,9 +4783,18 @@ class ProxyBaseLLMRequestProcessing:
                     )
                 )
         client_message: Final = getattr(failure, "message", error_msg)
-        redacted_client_message: Final = redact_internal_details_from_client_message(
-            strip_bug_report_notice(client_message) if isinstance(client_message, str) else error_msg
-        )
+        public_message: Final = strip_bug_report_notice(client_message) if isinstance(client_message, str) else error_msg
+        payload_limit_message: Final = _bedrock_payload_limit_message(failure, public_message)
+        if payload_limit_message is not None:
+            raise ProxyException(
+                message=payload_limit_message,
+                type=openai_error_type(failure, _code),
+                param=openai_error_param(failure),
+                openai_code=getattr(failure, "code", None),
+                code=_code,
+                headers={k: v for k, v in safe_headers.items() if k.lower() in {"x-litellm-call-id", "retry-after"}},
+            )
+        redacted_client_message: Final = redact_internal_details_from_client_message(public_message)
         provider_specific_fields: Final = getattr(
             failure, "provider_specific_fields", None
         ) or relayed_provider_specific_fields(failure)
@@ -5032,7 +5064,7 @@ class ProxyBaseLLMRequestProcessing:
                 raise failure from e
             stream_error_status: Final = error_status_code(failure, status.HTTP_500_INTERNAL_SERVER_ERROR)
             proxy_exception: Final = ProxyException(
-                message=redact_internal_details_from_client_message(getattr(failure, "message", str(failure))),
+                message=_public_provider_error_message(failure, getattr(failure, "message", str(failure))),
                 type=openai_error_type(failure, stream_error_status),
                 param=openai_error_param(failure),
                 code=stream_error_status,

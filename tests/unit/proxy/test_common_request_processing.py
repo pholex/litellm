@@ -5103,6 +5103,39 @@ class TestHandleLLMApiExceptionRetryAfter:
             return raised
         raise AssertionError("ProxyException was not raised")
 
+    @pytest.mark.parametrize(
+        ("provider", "status_code", "upstream", "expected_hint"),
+        [
+            ("bedrock", 413, "Maximum request body size 33554432 exceeded, actual body size 33560688", "6,256"),
+            ("bedrock", 413, "Maximum request body size 8192 exceeded, actual body size 8205", "13"),
+            ("bedrock", 413, "Request body too large", None),
+            ("bedrock", 413, "Maximum request body size 200 exceeded, actual body size 100", None),
+            ("bedrock", 400, "Input is too long for requested model.", None),
+            ("openai", 413, "Maximum request body size 100 exceeded, actual body size 200", None),
+        ],
+    )
+    async def test_payload_limit_client_response(self, provider, status_code, upstream, expected_hint):
+        response = httpx.Response(status_code, request=httpx.Request("POST", "https://example.org"))
+        exc = litellm.BadRequestError(
+            message=f"BedrockException - {upstream}", model="private-target", llm_provider=provider, response=response
+        )
+        exc.message += "\n\nLiteLLM: model group 'request-alias' failed. Fallback target: private-target."
+        result = await self._invoke(exc, {
+            "x-litellm-model-name": "private-target", "x-litellm-call-id": "trace-id"
+        })
+        assert result.code == str(status_code)
+        if expected_hint is None:
+            assert result.message == exc.message
+        else:
+            assert result.type == "invalid_request_error"
+            assert upstream in result.message
+            assert f"超出 {expected_hint} 字节" in result.message
+            assert "x-litellm-model-name" not in result.headers
+            assert result.headers["x-litellm-call-id"] == "trace-id"
+            assert "private-target" not in result.message
+            assert "request-alias" not in result.message
+            assert "request-alias" in exc.message
+
     async def test_handle_llm_api_exception_sets_retry_after_from_cooldown_time(self):
         from litellm.types.router import RouterRateLimitError
 
