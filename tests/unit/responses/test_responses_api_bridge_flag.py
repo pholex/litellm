@@ -1380,3 +1380,16 @@ async def test_bridge_sends_text_verbosity_on_a_client_tool_search_follow_up_tur
         ],
         "verbosity": verbosity,
     }
+
+
+def test_astra_converse_rejects_video_tool_before_allowlist_filter() -> None:
+    with pytest.raises(litellm.BadRequestError, match="Audio and video"):
+        litellm.responses(
+            model="bedrock/converse/global.openai.gpt-6.3-astra",
+            input="Inspect this recording",
+            tools=[{"type": "video_read", "execution": "server"}],
+            allowed_tool_types=["function"],
+            use_chat_completions_api=True,
+            drop_params=True,
+            num_retries=0,
+        )

@@ -12260,3 +12260,22 @@ def test_converse_claude_tool_message_with_several_marked_blocks_counts_as_one_c
 
     assert len(list(_cache_points(request["messages"]))) == 3
     assert messages == messages_before
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "input_audio", "input_audio": {"format": "wav", "data": "SUQz"}},
+        {"type": "video_url", "video_url": {"url": "https://example.invalid/video.mp4"}},
+        {"type": "file", "file": {"file_data": "data:video/mp4;base64,AAAA"}},
+    ],
+)
+def test_astra_converse_rejects_mixed_media_before_dropping_parts(part: dict[str, object]) -> None:
+    with pytest.raises(litellm.BadRequestError, match="Audio and video"):
+        AmazonConverseConfig().transform_request(
+            model="global.openai.gpt-6.3-astra",
+            messages=[{"role": "user", "content": [{"type": "text", "text": "Describe"}, part]}],
+            optional_params={},
+            litellm_params={"drop_params": True},
+            headers={},
+        )

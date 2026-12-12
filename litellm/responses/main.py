@@ -1598,6 +1598,10 @@ def responses(
                 input, str(deployment_id) if deployment_id is not None else None
             )
         local_vars["input"] = input
+        if custom_llm_provider in ("bedrock", "bedrock_converse"):
+            from litellm.llms.bedrock.chat.converse_transformation import validate_gpt_media
+
+            validate_gpt_media(model, input, tools)
         allowed_tool_types: Final = configured_tool_types(kwargs)
         bridge_custom_tools: Final = kwargs.pop("bridge_custom_tools_as_functions", False) is True
         bridge_native_tools: Final = kwargs.pop("bridge_responses_tools_as_functions", False) is True

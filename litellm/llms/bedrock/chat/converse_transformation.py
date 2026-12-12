@@ -219,6 +219,51 @@ def _cache_mark_kept(block: Mapping[str, object], keeps_cache_marks: bool) -> Ma
     return {"cache_control": cache_control} if keeps_cache_marks and cache_control is not None else {}
 
 
+def _is_media_block(value: object) -> bool:
+    block: Final = as_str_mapping(value)
+    if block is None:
+        return False
+    if block.get("type") in (
+        "input_audio",
+        "audio_url",
+        "audio",
+        "video_url",
+        "input_video",
+        "input_video_reference",
+        "video",
+        "video_read",
+        "video_read_call",
+        "video_read_call_output",
+    ):
+        return True
+    if block.get("type") not in ("file", "input_file", "image_url", "input_image"):
+        return False
+    source: Final = block.get("file", block.get("image_url", block))
+    fields: Final = as_str_mapping(source)
+    data: Final = (fields.get("file_data") or fields.get("url") or fields.get("file_url")) if fields else source
+    return isinstance(data, str) and data[:11].lower().startswith(("data:audio/", "data:video/"))
+
+
+def validate_gpt_media(model: str, items: object, tools: object = None) -> None:
+    if not model.endswith(("openai.gpt-6.3-astra", "openai.gpt-6.2-astra", "openai.gpt-6.2-sol")):
+        return
+    for group in (items, tools):
+        if not isinstance(group, (list, tuple)):
+            continue
+        for item in group:
+            message: Final = as_str_mapping(item)
+            content: Final = message.get("content") if message else None
+            if _is_media_block(item) or (
+                isinstance(content, (list, tuple)) and any(_is_media_block(part) for part in content)
+            ):
+                raise litellm.exceptions.BadRequestError(
+                    message="Audio and video require a compatible native Responses route. "
+                    "This route accepts text and images.",
+                    model="bedrock",
+                    llm_provider="bedrock",
+                )
+
+
 class AmazonConverseConfig(BaseConfig):
     """
     Reference - https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html
@@ -2309,6 +2354,7 @@ class AmazonConverseConfig(BaseConfig):
     ) -> RequestObject:
         from litellm.integrations.anthropic_cache_control_hook import routed_model_info
 
+        validate_gpt_media(model, messages)
         base_model: Final = litellm_params.get("base_model")
         capability_model: Final = bedrock_capability_model(model, base_model)
         model_info: Final = routed_model_info(litellm_params.get("model_info"))
@@ -2423,6 +2469,7 @@ class AmazonConverseConfig(BaseConfig):
     ) -> RequestObject:
         from litellm.integrations.anthropic_cache_control_hook import routed_model_info
 
+        validate_gpt_media(model, messages)
         base_model: Final = litellm_params.get("base_model")
         capability_model: Final = bedrock_capability_model(model, base_model)
         model_info: Final = routed_model_info(litellm_params.get("model_info"))
