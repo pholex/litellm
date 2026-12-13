@@ -79,6 +79,41 @@ class StandardBuiltInToolCostTracking:
     """
 
     @staticmethod
+    def hosted_shell_cost(response: object, provider: str | None, request_tools: object) -> float:
+        if provider != "openai" or not isinstance(response, ResponsesAPIResponse):
+            return 0.0
+        if not isinstance(request_tools, (list, tuple)):
+            return 0.0
+        # OpenAI returns a container_reference for both new and reused containers.
+        tools: Final = cast(Sequence[object], request_tools)
+        auto: Final = next(
+            (
+                env
+                for tool in tools
+                if _output_item_type(tool) == "shell"
+                and _output_item_type(env := _output_item_field(tool, "environment")) == "container_auto"
+            ),
+            None,
+        )
+        if auto is None:
+            return 0.0
+        memory: Final = _output_item_field(auto, "memory_limit") or "1g"
+        units: Final = {"1g": 1, "4g": 4, "16g": 16, "64g": 64}.get(str(memory), 0)
+        containers: Final = frozenset(
+            cid
+            for item in response.output or ()
+            if _output_item_type(item) == "shell_call"
+            and _output_item_type(ref := _output_item_field(item, "environment")) == "container_reference"
+            and isinstance(cid := _output_item_field(ref, "container_id"), str)
+            and cid
+        )
+        if not containers:
+            return 0.0
+        return units * StandardBuiltInToolCostTracking.get_cost_for_code_interpreter(
+            sessions=len(containers), provider=provider
+        )
+
+    @staticmethod
     def get_cost_for_built_in_tools(
         model: str,
         response_object: object,

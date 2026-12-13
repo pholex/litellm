@@ -1254,3 +1254,43 @@ def test_per_call_web_search_path_bills_the_count_the_usage_reports(local_model_
         standard_built_in_tools_params=None,
     )
     assert cost == pytest.approx(3 * per_search)
+
+
+@pytest.mark.parametrize("memory, units", [(None, 1), ("4g", 4), ("16g", 16), ("64g", 64)])
+def test_hosted_shell_charges_once_per_new_container(local_model_cost_map, memory: str | None, units: int) -> None:
+    model: Final = "gpt-6.3-astra"
+    environment: Final = {"type": "container_auto", **({"memory_limit": memory} if memory else {})}
+    reference: Final = {"type": "container_reference", "container_id": "cntr_test"}
+    shell: Final = {"type": "shell", "environment": reference}
+    calls: Final = [
+        {"type": "shell_call", "id": item, "status": "completed", "environment": reference}
+        for item in ("sh_one", "sh_two")
+    ]
+    response: Final = _openai_responses_response(model, calls, tools=[shell])
+    base: Final = litellm.completion_cost(completion_response=_openai_responses_response(model, []), model=model)
+    price: Final = litellm.model_cost["openai/container"]["code_interpreter_cost_per_session"]
+    for _ in range(2):
+        total: Final = litellm.completion_cost(
+            completion_response=response,
+            model=model,
+            custom_llm_provider="openai",
+            optional_params={"tools": [{"type": "shell", "environment": environment}]},
+        )
+        assert total == pytest.approx(base + units * price)
+    reused: Final = litellm.completion_cost(
+        completion_response=response, model=model, custom_llm_provider="openai", optional_params={"tools": [shell]}
+    )
+    assert reused == pytest.approx(base)
+
+
+@pytest.mark.parametrize("output", [[], [{"type": "shell_call", "environment": {"type": "local"}}]])
+def test_unused_or_local_shell_does_not_charge_for_a_container(local_model_cost_map, output: list[object]) -> None:
+    model: Final = "gpt-6.3-astra"
+    response: Final = _openai_responses_response(model, output)
+    total: Final = litellm.completion_cost(
+        completion_response=response,
+        model=model,
+        custom_llm_provider="openai",
+        optional_params={"tools": [{"type": "shell", "environment": {"type": "container_auto"}}]},
+    )
+    assert total == pytest.approx(litellm.completion_cost(completion_response=response, model=model))

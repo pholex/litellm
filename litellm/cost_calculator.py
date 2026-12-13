@@ -2378,6 +2378,9 @@ def completion_cost(
                     standard_built_in_tools_params=standard_built_in_tools_params,
                     custom_llm_provider=custom_llm_provider,
                 )
+                cost_for_built_in_tools += StandardBuiltInToolCostTracking.hosted_shell_cost(
+                    completion_response, custom_llm_provider, (optional_params or {}).get("tools")
+                )
                 _final_cost += cost_for_built_in_tools
                 if additional_costs:
                     _final_cost += sum(additional_costs.values())
