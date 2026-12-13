@@ -1704,3 +1704,81 @@ class TestDeleteAnswersWithTheIdTheClientHolds:
         assert [hook._decrypt_response_id(logged_id) for logged_id in recorder.callback_response_ids] == [
             (_RAW_UPSTREAM_RESPONSE_ID, "admin-user", "admin-team")
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_bridged_chat_id_round_trips_only_for_its_owner_and_deployment(salt_key_env, stream):
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        LiteLLMResponsesTransformationHandler,
+        OpenAiResponsesToChatCompletionStreamIterator,
+    )
+    from litellm.types.utils import ModelResponseStream
+
+    hook = _hook()
+    caller = _auth()
+    caller.request_route = "/v1/chat/completions"
+    log = LiteLLMLoggingObj(
+        model="gpt-6.3-astra",
+        messages=[],
+        stream=stream,
+        call_type="acompletion",
+        start_time=datetime.datetime(2026, 1, 1),
+        litellm_call_id="chat-read",
+        function_id="chat-read",
+    )
+    params = {"metadata": {"model_info": {"id": "deployment"}}, "custom_llm_provider": "openai"}
+    log.update_environment_variables(model="gpt-6.3-astra", user="", optional_params={}, litellm_params=params)
+    data = {"litellm_logging_obj": log}
+    original = "resp_chat_example"
+    routed = ResponsesAPIRequestUtils.update_responses_api_response_id_with_model_id(
+        responses_api_response=ResponsesAPIResponse(id=original, created_at=1234567890, output=[], status="completed"),
+        custom_llm_provider="openai",
+        litellm_metadata=params["metadata"],
+    )
+    ordinary = await hook.async_post_call_success_hook(data, caller, ModelResponse(id=original))
+    assert ordinary.id == original
+    log.record_bridged_chat_request({"store": True}, params)
+    if stream:
+        iterator = OpenAiResponsesToChatCompletionStreamIterator(
+            streaming_response=iter(()), sync_stream=True, bridge_log=log
+        )
+
+        async def frames():
+            yield iterator.chunk_parser({"type": "response.created", "response": {"id": routed.id}})
+            yield iterator.chunk_parser({"type": "response.output_text.delta", "delta": "OK"})
+
+        async def advertised():
+            chunks = [c async for c in hook.async_post_call_streaming_iterator_hook(caller, frames(), data)]
+            assert len(chunks) == 2 and chunks[0].id == chunks[1].id
+            assert isinstance(chunks[0], ModelResponseStream)
+            return chunks[0].id
+    else:
+        transformed = LiteLLMResponsesTransformationHandler().transform_response(
+            model="gpt-6.3-astra",
+            raw_response=routed.model_copy(update={"status": "incomplete"}),
+            model_response=ModelResponse(),
+            logging_obj=log,
+            request_data={},
+            messages=[],
+            optional_params={},
+            litellm_params=params,
+            encoding=None,
+        )
+
+        async def advertised():
+            reply = await hook.async_post_call_success_hook(data, caller, transformed)
+            return reply.id
+
+    issued = await advertised()
+    assert issued != original
+    assert hook.authorize_response_id(issued, caller) == routed.id
+    for stranger in (_auth(user_id="stranger"), _auth(team_id="another-team")):
+        with pytest.raises(HTTPException) as forbidden:
+            hook.authorize_response_id(issued, stranger)
+        assert forbidden.value.status_code == 403
+    with pytest.raises(HTTPException) as unmanaged:
+        hook.authorize_response_id(original, caller)
+    assert unmanaged.value.status_code == 403
+    log.model_call_details["cache_hit"] = True
+    assert await advertised() == original

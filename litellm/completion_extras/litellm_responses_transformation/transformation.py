@@ -1657,17 +1657,19 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
                     model,
                 )
 
-        # Convert response output to choices using the static helper
+        openai_history: Final = (
+            _served_provider(
+                cast("Mapping[str, object]", litellm_params)  # cast-ok: litellm_params is an untyped dict
+            )
+            == "openai"
+        )
         choices: Final = self._convert_response_output_to_choices(
             output_items=output_items,
             handle_raw_dict_callback=self._handle_raw_dict_response_item,
             structured_output=is_structured_output_request(
                 cast("Mapping[str, object]", optional_params)  # cast-ok: optional_params is an untyped dict
             ),
-            replay_openai_history=_served_provider(
-                cast("Mapping[str, object]", litellm_params)  # cast-ok: litellm_params is an untyped dict
-            )
-            == "openai",
+            replay_openai_history=openai_history,
             completed=raw_response.status == "completed",
             keeps_every_reasoning_item=serves_anthropic_messages(logging_obj),
         )
@@ -1699,6 +1701,8 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
             ResponseAPILoggingUtils.transform_response_api_usage_to_chat_usage(raw_response.usage),
         )
 
+        if openai_history and logging_obj and not (get_hidden_params(raw_response) or {}).get("cache_hit"):
+            logging_obj.bridged_response_id = raw_response.id
         model_response.id = _upstream_response_id(raw_response.id) or raw_response.id
         for key, value in responses_provider_metadata(raw_response.model_extra).items():
             setattr(model_response, key, value)
@@ -1735,6 +1739,7 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
         structured_output: bool = False,
         replays_openai_history: bool = False,
         streams_reasoning_signatures: bool = False,
+        bridge_log: "LiteLLMLoggingObj | None" = None,
     ) -> BaseModelResponseIterator:
         return OpenAiResponsesToChatCompletionStreamIterator(
             streaming_response,
@@ -1743,6 +1748,7 @@ class LiteLLMResponsesTransformationHandler(CompletionTransformationBridge):
             structured_output=structured_output,
             replays_openai_history=replays_openai_history,
             streams_reasoning_signatures=streams_reasoning_signatures,
+            bridge_log=bridge_log,
         )
 
     def _convert_content_str_to_input_text(self, content: str, role: str) -> dict[str, object]:
@@ -2137,6 +2143,7 @@ class OpenAiResponsesToChatCompletionStreamIterator(BaseModelResponseIterator):
         structured_output: bool = False,
         replays_openai_history: bool = False,
         streams_reasoning_signatures: bool = False,
+        bridge_log: "LiteLLMLoggingObj | None" = None,
     ):
         super().__init__(streaming_response, sync_stream, json_mode)
         self._replays_openai_history: Final = replays_openai_history
@@ -2146,6 +2153,8 @@ class OpenAiResponsesToChatCompletionStreamIterator(BaseModelResponseIterator):
         self._tool_call_index_map: dict[int, int] = {}  # mutable-ok: per-stream accumulator state
         self._structured_output: Final = structured_output
         self._first_message_item_done: bool = False
+        self._bridge_log: Final = bridge_log
+        self._summary_lengths: Final[dict[tuple[int, int], int]] = {}  # mutable-ok: per-stream emitted offsets
         self._reasoning_summary_streamed: bool = False
         self._summary_streamed_outputs: frozenset[int | None] = frozenset()
 
@@ -2481,6 +2490,10 @@ class OpenAiResponsesToChatCompletionStreamIterator(BaseModelResponseIterator):
         """
         verbose_logger.debug("Chat provider: transform_streaming_response called with chunk: %s", chunk)
         self._remember_served_service_tier(chunk)
+        if self._bridge_log is not None and _responses_event_type(chunk) == "response.created":
+            routed_id: Final = _json_field(chunk.get("response"), "id")
+            if isinstance(routed_id, str):
+                self._bridge_log.bridged_response_id = routed_id
         reasoning_chunk: Final = (
             _reasoning_done_stream_chunk(chunk, self._summary_streamed_outputs)
             if self._streams_reasoning_signatures
@@ -2499,12 +2512,62 @@ class OpenAiResponsesToChatCompletionStreamIterator(BaseModelResponseIterator):
                 reasoning_summary_streamed=self._reasoning_summary_streamed,
             )
         )
+        if not self._streams_reasoning_signatures:
+            self._complete_summary(chunk, translated)
         if self._structured_output and _is_message_item_done(chunk):
             self._first_message_item_done = True
         if _responses_event_type(chunk) == "response.reasoning_summary_text.delta" and chunk.get("delta"):
             self._reasoning_summary_streamed = True
             self._summary_streamed_outputs = self._summary_streamed_outputs | {_stream_output_index(chunk)}
         return self._with_served_service_tier(self._with_stream_scoped_id(translated))
+
+    def _complete_summary(self, chunk: Mapping[str, object], translated: "ModelResponseStream") -> None:
+        event: Final = _responses_event_type(chunk)
+        output: Final = _stream_output_index(chunk) or 0
+        index: Final = chunk.get("summary_index")
+        part: Final = index if isinstance(index, int) else 0
+        key: Final = (output, part)
+        if event == "response.reasoning_summary_text.delta":
+            delta: Final = chunk.get("delta")
+            if isinstance(delta, str) and delta:
+                self._summary_lengths[key] = self._summary_lengths.get(key, 0) + len(delta)
+            return
+        if event == "response.reasoning_summary_part.added" and self._reasoning_summary_streamed:
+            self._summary_lengths.setdefault(key, 0)
+            return
+        if event == "response.reasoning_summary_text.done":
+            suffix = self._missing_summary(key, chunk.get("text"))
+        elif event == "response.reasoning_summary_part.done":
+            suffix = self._missing_summary(key, _json_field(chunk.get("part"), "text"))
+        elif event == "response.output_item.done":
+            suffix = self._item_summary(output, chunk.get("item"))
+        elif event in ("response.completed", "response.incomplete"):
+            items: Final = _json_list(_json_field(chunk.get("response"), "output"))
+            if items is None:
+                return
+            suffix = "".join(self._item_summary(i, item) for i, item in enumerate(items))
+        else:
+            return
+        if suffix and translated.choices:
+            target: Final = translated.choices[0].delta
+            if self._replays_openai_history and target.content == "":
+                target.content = None
+            target.reasoning_content = suffix
+            self._reasoning_summary_streamed = True
+
+    def _item_summary(self, output: int, item: object) -> str:
+        reasoning: Final = _reasoning_item_from_output_item(item)
+        if reasoning is None:
+            return ""
+        return "".join(self._missing_summary((output, i), part["text"]) for i, part in enumerate(reasoning["summary"]))
+
+    def _missing_summary(self, key: tuple[int, int], text: object) -> str:
+        if not isinstance(text, str) or len(text) <= self._summary_lengths.get(key, 0):
+            return ""
+        separator: Final = " " if self._summary_lengths and key not in self._summary_lengths else ""
+        offset: Final = self._summary_lengths.get(key, 0)
+        self._summary_lengths[key] = len(text)
+        return separator + text[offset:]
 
     def _is_text_delta_after_structured_answer(self, chunk: Mapping[str, object]) -> bool:
         """Under a structured response_format the first message item is the whole answer, so

@@ -7281,3 +7281,35 @@ def test_stream_structured_output_drops_text_after_first_message_item(
     content: Final = "".join(chunk.choices[0].delta.content or "" for chunk in chunks)
     assert content == expected_content
     assert chunks[-1].choices[0].finish_reason == "stop"
+
+
+@pytest.mark.parametrize("end", ["response.completed", "response.incomplete"])
+@pytest.mark.parametrize("source", ["terminal", "text_done", "part_done", "item_done", "partial", "complete"])
+def test_bridged_summary_fills_missing_text_once(end: str, source: str) -> None:
+    from litellm.completion_extras.litellm_responses_transformation.transformation import (
+        OpenAiResponsesToChatCompletionStreamIterator,
+    )
+
+    iterator: Final = OpenAiResponsesToChatCompletionStreamIterator(streaming_response=iter(()), sync_stream=True)
+    item: Final = {"type": "reasoning", "id": "rs_a", "summary": [{"type": "summary_text", "text": "First"}]}
+    other: Final = {"type": "reasoning", "id": "rs_b", "summary": [{"type": "summary_text", "text": "Second"}]}
+    fields: Final = {"output_index": 0, "summary_index": 0}
+    events: Final = {
+        "terminal": (),
+        "text_done": ({"type": "response.reasoning_summary_text.done", **fields, "text": "First"},),
+        "part_done": ({"type": "response.reasoning_summary_part.done", **fields, "part": {"text": "First"}},),
+        "item_done": ({"type": "response.output_item.done", "output_index": 0, "item": item},),
+        "partial": ({"type": "response.reasoning_summary_text.delta", **fields, "delta": "Fir"},),
+        "complete": (
+            {"type": "response.reasoning_summary_text.delta", **fields, "delta": "First"},
+            {"type": "response.reasoning_summary_text.done", **fields, "text": "First"},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+        ),
+    }[source]
+    final: Final = {
+        "type": end,
+        "response": {"output": [item, other], "incomplete_details": {"reason": "max_output_tokens"}},
+    }
+    chunks: Final = [iterator.chunk_parser(event) for event in (*events, final)]
+    assert "".join(getattr(c.choices[0].delta, "reasoning_content", "") or "" for c in chunks) == "First Second"
+    assert chunks[-1].choices[0].finish_reason == ("stop" if end == "response.completed" else "length")

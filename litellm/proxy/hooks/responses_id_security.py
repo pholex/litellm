@@ -33,6 +33,8 @@ from litellm.types.utils import (
     ADDRESSED_RESPONSE_ID_FIELD,
     CallTypesLiteral,
     LLMResponseTypes,
+    ModelResponse,
+    ModelResponseStream,
     SpecialEnums,
 )
 
@@ -451,6 +453,32 @@ class ResponsesIDSecurity(CustomLogger):
         logged_response: Final = self._encrypt_response_id(response, user_api_key_dict, request_cache=None)
         return logged_response if sent_back_id is None else logged_response.model_copy(update={"id": sent_back_id})
 
+    def _chat_response_id(self, caller: "UserAPIKeyAuth", data: Mapping[str, object], response_id: str) -> str | None:
+        if caller.request_route not in ("/chat/completions", "/v1/chat/completions", "/openai/v1/chat/completions"):
+            return None
+        log: Final = data.get("litellm_logging_obj")
+        if not isinstance(log, LiteLLMLoggingObj) or not log.bridged_response_id or not log.bridged_chat_request:
+            return None
+        if log.model_call_details.get("cache_hit") or log.bridged_chat_request.optional_params.get("store") is False:
+            return None
+        routed: Final = log.bridged_response_id
+        decoded: Final = ResponsesAPIRequestUtils.decode_responses_api_response_id(routed)
+        if (
+            decoded.get("custom_llm_provider") != "openai"
+            or not decoded.get("model_id")
+            or decoded.get("model_id") != log.get_router_model_id()
+            or decoded.get("response_id") != response_id
+            or not response_id.startswith("resp_")
+            or self._general_settings_reader().get("disable_responses_id_security", False)
+        ):
+            return None
+        encrypt: Final = self._response_id_encrypter(caller, request_cache=None)
+        if encrypt is None:
+            return None
+        issued: Final = encrypt(routed)
+        log.client_facing_response_id = issued
+        return issued
+
     async def async_post_call_success_hook(
         self,
         data: dict[str, object],
@@ -463,13 +491,23 @@ class ResponsesIDSecurity(CustomLogger):
             return response
         if isinstance(response, ResponsesAPIResponse | DeleteResponseResult):
             return self._advertised_response(response, user_api_key_dict, data)
+        if isinstance(response, ModelResponse):
+            issued: Final = self._chat_response_id(user_api_key_dict, data, response.id)
+            if issued is not None:
+                return response.model_copy(update={"id": issued})
         return response
 
     async def async_post_call_streaming_iterator_hook(
         self, user_api_key_dict: "UserAPIKeyAuth", response: AsyncIterable[object], request_data: dict[str, object]
     ) -> AsyncGenerator[object, None]:
         advertise: Final = self._streamed_response_id_advertiser(user_api_key_dict, request_data)
+        issued: str | None = None
         async for chunk in response:
+            if isinstance(chunk, ModelResponseStream) and advertise is None:
+                if issued is None:
+                    issued = self._chat_response_id(user_api_key_dict, request_data, chunk.id)
+                yield chunk.model_copy(update={"id": issued}) if issued else chunk
+                continue
             yield (
                 _rewrite_advertised_id(chunk, advertise)
                 if advertise is not None and isinstance(chunk, BaseLiteLLMOpenAIResponseObject)

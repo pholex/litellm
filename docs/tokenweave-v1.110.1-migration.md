@@ -6,6 +6,12 @@
 
 候选已在隔离 ECS 验证基本代理、Kimi Runtime Chat、GPT-6.2 Converse、Rust 路由以及合成数据升级和回读。生产切换前仍需核对生产数据库副本、供应商账单和下表标明的外部依赖。
 
+## 2026-12-14 OpenAI Chat 桥接回读与推理摘要
+
+`1.110.1+tokenweave.20261214` 为经 OpenAI Responses 桥接的 Chat 请求签发可回读的响应 ID。由网关在返回时核对桥接上下文、上游 ID 和部署标识，并沿用 Responses 的用户和团队校验。流式各帧共用同一个 ID。需要回读时显式设置 `store: true`，保存新请求返回的 ID，用同一身份请求 `GET /v1/responses/{id}`。可用期取决于上游存储策略。缓存命中、旧版原始 ID 和未经过桥接的 Chat 请求不补签。
+
+流式桥接按输出项和摘要段记录已发送的字符数，在摘要段、输出项或整个响应结束时补齐缺失文字，保留 `reasoning_items`。上游摘要为空时不生成替代内容。
+
 ## 2026-12-13 Hosted Shell 预算
 
 `1.110.1+tokenweave.20261213` 将 OpenAI Responses 新建的 Hosted Shell 容器费用计入内置工具成本。请求指定 `container_auto` 且输出包含实际托管 Shell 调用时，按本次响应中不同的容器 ID 计费。显式复用 `container_reference`、本地 Shell 和未执行工具不加收。跨请求没有共享的容器计时器。

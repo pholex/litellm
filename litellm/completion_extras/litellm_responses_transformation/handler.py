@@ -266,6 +266,7 @@ class ResponsesToCompletionBridgeHandler:
                 ),
                 replays_openai_history=custom_llm_provider == "openai",
                 streams_reasoning_signatures=streams_reasoning_signatures,
+                bridge_log=logging_obj if custom_llm_provider == "openai" else None,
             )
             streamwrapper: Final = CustomStreamWrapper(
                 completion_stream=completion_stream,
@@ -375,6 +376,7 @@ class ResponsesToCompletionBridgeHandler:
                 ),
                 replays_openai_history=custom_llm_provider == "openai",
                 streams_reasoning_signatures=streams_reasoning_signatures,
+                bridge_log=logging_obj if custom_llm_provider == "openai" else None,
             )
             streamwrapper: Final = CustomStreamWrapper(
                 completion_stream=completion_stream,
