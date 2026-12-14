@@ -19,6 +19,7 @@ from litellm.proxy._types import (
     LitellmUserRoles,
     ProxyErrorTypes,
     ProxyException,
+    SpecialProxyStrings,
     UserAPIKeyAuth,
 )
 from litellm.secret_managers.main import get_secret_bool
@@ -115,7 +116,7 @@ _TOKEN_COUNTING_ACTION: Final = "countTokens"
 
 # Match the routed endpoint and method. Broad prefixes and route groups can
 # include handlers that call a model, such as the active /health probe.
-_MASTER_KEY_MANAGEMENT_ROUTES: Final[Mapping[str, frozenset[str]]] = {
+_MANAGEMENT_ONLY_ROUTES: Final[Mapping[str, frozenset[str]]] = {
     "GET": frozenset(
         (
             "/config/field/info",
@@ -445,19 +446,24 @@ class RouteChecks:
                     detail="The proxy master key is not accepted from this source address.",
                 )
 
-        if (
+        master_management_only: Final = (
             valid_token.api_key == LITELLM_PROXY_MASTER_KEY_ALIAS
             and get_secret_bool("LITELLM_MASTER_KEY_MANAGEMENT_ONLY") is True
-        ):
+        )
+        if master_management_only or valid_token.user_id == SpecialProxyStrings.default_user_id.value:
             # Deferred: auth_utils imports RouteChecks at module load.
             from .auth_utils import get_request_route_template
 
             method = RouteChecks.get_request_method(request=request)
             template = get_request_route_template(request=request) if request is not None else None
-            if method is None or template is None or template not in _MASTER_KEY_MANAGEMENT_ROUTES.get(method, ()):
+            if method is None or template is None or template not in _MANAGEMENT_ONLY_ROUTES.get(method, ()):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="The proxy master key is restricted to management routes.",
+                    detail=(
+                        "The proxy master key is restricted to management routes."
+                        if master_management_only
+                        else "The default user is restricted to management routes."
+                    ),
                 )
 
         RouteChecks._restrict_admin_identity(route=route, valid_token=valid_token, request=request)

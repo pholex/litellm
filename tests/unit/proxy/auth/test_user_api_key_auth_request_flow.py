@@ -11887,6 +11887,7 @@ _DDTRACE_AUTH_PROBE = dedent(
     from litellm.proxy.auth.user_api_key_auth import user_api_key_auth
 
     proxy_server.master_key = "sk-probe"
+    proxy_server.litellm_proxy_admin_name = "trace-test-admin"
 
 
     async def auth(api_key):

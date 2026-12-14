@@ -598,3 +598,57 @@ def test_admin_restrictions_do_not_touch_internal_users(monkeypatch, method, pat
     token = _admin_token(role=LitellmUserRoles.INTERNAL_USER)
     request = _master_key_request(headers=_UNTRUSTED, method=method, path=path)
     assert RouteChecks.should_call_route(route=path, valid_token=token, request=request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_id", [None, "developer"])
+@pytest.mark.parametrize(
+    ("method", "path", "template"),
+    [
+        ("POST", "/v1/chat/completions", "/v1/chat/completions"),
+        ("POST", "/v1/responses", "/v1/responses"),
+        ("POST", "/v1/messages", "/v1/messages"),
+        ("POST", "/v1/images/generations", "/v1/images/generations"),
+        ("POST", "/v1/media/audio", "/v1/media/{path:path}"),
+        ("POST", "/v1/embeddings", "/v1/embeddings"),
+        ("POST", "/v1/batches", "/v1/batches"),
+        ("POST", "/key/generate", "/{provider}/{endpoint:path}"),
+        ("GET", "/health", "/health"),
+        (None, "/v1/realtime", None),
+    ],
+)
+async def test_default_owner_denied_before_budget_checks(monkeypatch, team_id, method, path, template):
+    _patch_proxy_server(monkeypatch)
+    monkeypatch.delenv("LITELLM_MASTER_KEY_MANAGEMENT_ONLY", raising=False)
+    token = UserAPIKeyAuth(
+        user_id="default_user_id",
+        team_id=team_id,
+        api_key="test-virtual-key",
+        user_role=LitellmUserRoles.INTERNAL_USER,
+        models=["all-proxy-models"],
+    )
+    request = _request(method, path, template, body=b'{"model":"free","user":"employee"}')
+    with (
+        patch("litellm.proxy.auth.user_api_key_auth.user_api_key_auth_builder", return_value=token),
+        patch("litellm.proxy.auth.user_api_key_auth.run_centralized_common_checks", new_callable=AsyncMock) as checks,
+    ):
+        with pytest.raises(HTTPException) as denied:
+            await _authenticate(request)
+        assert denied.value.status_code == 403
+        assert "management" in denied.value.detail
+        checks.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", "/user/list"), ("POST", "/key/generate"), ("POST", "/key/update")]
+)
+def test_default_owner_management_routes_remain_subject_to_normal_authorization(method, path):
+    token = UserAPIKeyAuth(user_id="default_user_id", user_role=LitellmUserRoles.INTERNAL_USER)
+    assert RouteChecks.should_call_route(path, token, _request(method, path, path))
+
+
+@pytest.mark.parametrize("owner", ["employee", None])
+def test_default_creator_does_not_restrict_other_owners(owner):
+    token = UserAPIKeyAuth(user_id=owner, created_by="default_user_id", user_role=LitellmUserRoles.INTERNAL_USER)
+    path = "/v1/responses"
+    assert RouteChecks.should_call_route(path, token, _request("POST", path, path))
