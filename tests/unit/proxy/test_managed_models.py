@@ -85,6 +85,7 @@ def test_encrypted_model_round_trip(policy, model):
         litellm_params={k: encrypt_value_helper(value=v) if isinstance(v, str) else v for k, v in values.items()},
     )
     cfg = proxy_server.ProxyConfig()
+    cfg.get_model_info_with_id(row)
     (hydrated,) = cfg.decrypt_model_list_from_db([row])
     actual = hydrated["litellm_params"]
     assert actual["model"] == model

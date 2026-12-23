@@ -7997,7 +7997,7 @@ class ProxyConfig:
         if MODEL_POLICY is None:
             raise RuntimeError("Missing managed deployment policy")
         try:
-            raw = TypeAdapter(dict[str, object]).validate_python(row.litellm_params)
+            raw = _LITELLM_PARAMS_COPY.validate_python(row.litellm_params)
             params = {
                 k: decrypt_value_helper(value=v, key=k, exception_type="debug") if isinstance(v, str) else v
                 for k, v in raw.items()

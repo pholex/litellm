@@ -113,7 +113,10 @@ class ManagedModels(BaseModel):
             raise HTTPException(status_code=409, detail="This model name is reserved by the gateway.")
         if item.model_extra or (not runtime and item.blocked):
             raise _bad_request("Unexpected deployment options.")
-        info = item.model_info.model_dump(exclude_defaults=True, exclude_none=True)
+        derived = {"db_model", "blocked", "created_by", "updated_by", "created_at", "updated_at"}
+        info = item.model_info.model_dump(
+            exclude_defaults=True, exclude_none=True, exclude=derived if runtime else None
+        )
         if info.keys() - {"id", "mode", "base_model", "access_groups"} - _PRICES or info.get("access_groups"):
             raise _bad_request("Only global models with standard pricing and mode fields can be created.")
         mode = info.get("mode")
