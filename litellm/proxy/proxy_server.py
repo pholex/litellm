@@ -936,6 +936,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.websockets import WebSocketState
 
 from litellm.proxy import tracing_endpoints
+from litellm.proxy.managed_models import POLICY as MODEL_POLICY
 from litellm.proxy.middleware.admission_control_middleware import (
     AdmissionControlMiddleware,
     admission_control_state,
@@ -6610,7 +6611,7 @@ class ProxyConfig:
         self._load_yaml_settings_stores(config)
 
         ## UPDATE CONFIG WITH DB
-        if prisma_client is not None and store_model_in_db is True:
+        if prisma_client is not None and store_model_in_db is True and MODEL_POLICY is None:
             config = await self._update_config_from_db(
                 config=config,
                 prisma_client=prisma_client,
@@ -7992,6 +7993,30 @@ class ProxyConfig:
             return get_secret(decrypted_value)
         return decrypted_value
 
+    def _managed_deployment(self, row: _ProxyModelRow) -> Deployment | None:
+        if MODEL_POLICY is None:
+            raise RuntimeError("Missing managed deployment policy")
+        try:
+            raw = TypeAdapter(dict[str, object]).validate_python(row.litellm_params)
+            params = {
+                k: decrypt_value_helper(value=v, key=k, exception_type="debug") if isinstance(v, str) else v
+                for k, v in raw.items()
+            }
+            if any(v is None for v in params.values()):
+                raise ValueError("Invalid encrypted deployment")
+            item = Deployment.model_validate({
+                "model_name": row.model_name, "litellm_params": params, "model_info": row.model_info
+            })
+            if item.model_info.id != row.model_id:
+                raise ValueError("Invalid deployment identity")
+            deployment = MODEL_POLICY.deployment(item, runtime=True)
+            deployment.model_info.db_model = True
+            deployment.model_info.blocked = bool(getattr(row, "blocked", False))
+            return deployment
+        except Exception:
+            verbose_proxy_logger.warning("Skipping database deployment outside the managed model policy.")
+            return None
+
     def _add_deployment(self, db_models: list) -> int:
         """
         Iterate through db models
@@ -8008,6 +8033,12 @@ class ProxyConfig:
         added_models = 0
         ## ADD MODEL LOGIC
         for m in db_models:
+            if MODEL_POLICY is not None:
+                candidate = self._managed_deployment(m)
+                if candidate is not None:
+                    llm_router.apply(ChangeSet(upsert=[candidate]))
+                    added_models += 1
+                continue
             _litellm_params = m.litellm_params
             if isinstance(_litellm_params, dict):
                 # decrypt values
@@ -8041,6 +8072,11 @@ class ProxyConfig:
     def decrypt_model_list_from_db(self, new_models: list) -> list:
         _model_list: Final[list] = []
         for m in new_models:
+            if MODEL_POLICY is not None:
+                candidate = self._managed_deployment(m)
+                if candidate is not None:
+                    _model_list.append(candidate.to_json(exclude_none=True))
+                continue
             _litellm_params = m.litellm_params
             if isinstance(_litellm_params, BaseModel):
                 _litellm_params = _litellm_params.model_dump()
@@ -8998,12 +9034,18 @@ class ProxyConfig:
 
             load_models: Final = self._should_load_db_object(object_type="models")
             new_models: Final = await self.get_models_from_db(prisma_client=prisma_client) if load_models else None
-            await self.get_credentials(prisma_client=prisma_client)
+            if MODEL_POLICY is None:
+                await self.get_credentials(prisma_client=prisma_client)
             if load_models:
                 still_desired_ids = await self._update_llm_router(
                     new_models=new_models, proxy_logging_obj=proxy_logging_obj
                 )
 
+            if MODEL_POLICY is not None:
+                return ReconcileOutcome(
+                    still_desired=still_desired_ids,
+                    live_after=None if still_desired_ids is None else live_model_ids_snapshot(),
+                )
             db_general_settings: Final[_ConfigParamRow | None] = await get_config_param(
                 prisma_client, "general_settings"
             )

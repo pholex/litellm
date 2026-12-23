@@ -90,6 +90,7 @@ from litellm.proxy.common_utils.model_listing_utils import CallerAliases
 from litellm.proxy.common_utils.openai_error_payload import proxy_exception_for
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.db.routing_prisma_wrapper import WriterPinnedClient
+from litellm.proxy.managed_models import POLICY as MODEL_POLICY
 from litellm.proxy.management.teams.authz import TEAM_ADMIN_ONLY, is_team_admin
 from litellm.proxy.management.teams.dependencies import get_team_access
 from litellm.proxy.management_endpoints.team_endpoints import (  # noqa: F401  # legacy module exports
@@ -1701,6 +1702,10 @@ async def patch_model(
     Raises:
         ProxyException: For various error conditions including authentication and database errors
     """
+    if MODEL_POLICY is not None:
+        MODEL_POLICY.require_admin(user_api_key_dict.user_role)
+        raise HTTPException(status_code=403, detail="Managed deployments are immutable. Delete and recreate instead.")
+
     from litellm.proxy.proxy_server import (
         general_settings_view,
         litellm_proxy_admin_name,
@@ -2941,6 +2946,9 @@ async def delete_model(
     model_info: ModelInfoDelete,
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
+    if MODEL_POLICY is not None:
+        MODEL_POLICY.require_admin(user_api_key_dict.user_role)
+
     from litellm.proxy.proxy_server import llm_router
 
     try:
@@ -3155,6 +3163,10 @@ async def add_new_model(
     Returns:
     - The created model entry with model_id
     """
+    if MODEL_POLICY is not None:
+        MODEL_POLICY.require_admin(user_api_key_dict.user_role)
+        model_params = MODEL_POLICY.deployment(model_params, runtime=False)
+
     from litellm.proxy.proxy_server import (
         general_settings,
         general_settings_view,
@@ -3354,6 +3366,10 @@ async def update_model(
 
     Use `/model/{model_id}/update` to PATCH the stored model in db.
     """
+    if MODEL_POLICY is not None:
+        MODEL_POLICY.require_admin(user_api_key_dict.user_role)
+        raise HTTPException(status_code=403, detail="Managed deployments are immutable. Delete and recreate instead.")
+
     from litellm.proxy.proxy_server import (
         LITELLM_PROXY_ADMIN_NAME,
         general_settings_view,

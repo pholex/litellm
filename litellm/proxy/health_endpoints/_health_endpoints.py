@@ -90,6 +90,7 @@ from litellm.proxy.health_check import (  # noqa: F401  # legacy module exports
     run_with_timeout,
     update_litellm_params_for_health_check,
 )
+from litellm.proxy.managed_models import POLICY as MODEL_POLICY
 from litellm.proxy.middleware.admission_control_middleware import (
     get_admission_control_stats,
 )
@@ -2599,8 +2600,11 @@ async def test_model_connection(
                 detail={"error": CommonProxyErrors.db_not_connected_error.value},
             )
 
-        # Get model name from litellm_params
-        request_litellm_params: Final = litellm_params or {}
+        supplied = litellm_params or {}
+        if MODEL_POLICY is not None:
+            MODEL_POLICY.require_admin(user_api_key_dict.user_role)
+            supplied = MODEL_POLICY.probe(supplied, model_info)
+        request_litellm_params: Final = supplied
         # Reject request-supplied os.environ/ references. Config values are
         # already resolved before reaching this endpoint; any remaining
         # reference must have come from the request body.
@@ -2614,7 +2618,7 @@ async def test_model_connection(
         config_litellm_params: dict = {}
         loaded_model_info: dict | None = None
         deployment_by_id: Deployment | None = None
-        if llm_router is not None:
+        if llm_router is not None and MODEL_POLICY is None:
             # Prefer disambiguation by deployment id (`model_info.id`) when
             # the caller supplies it. This is required when multiple
             # deployments share a `model_name` (e.g. wildcard `openai/*`
